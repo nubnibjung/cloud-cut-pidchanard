@@ -1,4 +1,4 @@
-use backend::{app::build_router, config::Config, db::pool::connect};
+use backend::{app::build_router, core::config::Config, infra::db::connect};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]

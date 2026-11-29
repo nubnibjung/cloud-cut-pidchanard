@@ -1,4 +1,4 @@
-use backend::db::queries::require_editor;
+use backend::shared::authz::require_editor;
 
 #[test]
 fn editor_roles_can_mutate_timeline() {

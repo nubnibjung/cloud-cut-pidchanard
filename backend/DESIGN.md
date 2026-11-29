@@ -1,5 +1,42 @@
 # Backend and Database Design
 
+## Code Layout
+
+The API is a modular monolith: one folder per feature, and the same layers inside each.
+
+```text
+src/
+├── main.rs            bootstrap: config → pool → router + worker
+├── app/               composition root: AppState, build_router (mounts every module's routes)
+├── core/              config, AppError / AppResult
+├── infra/             adapters: db (pool + migrations), storage (R2 / local disk), realtime (Pusher)
+├── shared/            used by several modules: authz (roles), operation_log, job_queue
+├── modules/
+│   ├── auth/          + jwt (AuthUser extractor), password
+│   ├── workspaces/
+│   ├── projects/
+│   ├── timeline/      service/ and repository/ split per resource: clips, tracks, effects, transitions, text_overlays
+│   ├── assets/
+│   ├── exports/
+│   ├── uploads/       local-disk upload fallback
+│   └── collaboration/ operation-log catch-up
+└── worker/            job runner: queue, jobs/{extract_metadata, render_export}, media, ffmpeg
+```
+
+Inside a module, a request flows one way:
+
+| File | Owns | Must not |
+| --- | --- | --- |
+| `routes.rs` | URL + method → handler | contain logic |
+| `handlers.rs` | extractors in, `Json` out | touch SQL or decide permissions |
+| `service.rs` | permission checks, validation, transactions, operation log, realtime | build HTTP responses |
+| `repository.rs` | SQL only; takes any `PgExecutor` so it runs on the pool or inside a transaction | check permissions |
+| `dto.rs` / `model.rs` | request/response shapes / database rows | |
+
+Dependencies point down only: `app → modules → shared → infra → core`. A module may read another module's `model` or `repository` (projects reads workspace membership), never its handlers.
+
+To add an endpoint: put the SQL in the repository, the rules in the service, a thin handler, and one line in `routes.rs`.
+
 ## Technology Choices
 
 Axum is used because its extractor model keeps authentication, validation, and state injection explicit while still composing cleanly with Tower middleware for request IDs, tracing, CORS, and future rate limiting.

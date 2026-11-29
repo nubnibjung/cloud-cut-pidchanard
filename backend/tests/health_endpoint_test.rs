@@ -1,5 +1,5 @@
 use axum::{body::Body, http::{Request, StatusCode}};
-use backend::{app::build_router, config::Config};
+use backend::{app::build_router, core::config::Config};
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 

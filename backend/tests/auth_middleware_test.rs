@@ -1,4 +1,4 @@
-use backend::auth::password::{hash_password, verify_password};
+use backend::modules::auth::password::{hash_password, verify_password};
 
 #[test]
 fn password_hash_verifies_original_password() {
