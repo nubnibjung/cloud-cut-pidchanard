@@ -194,7 +194,9 @@ All routes except `/health` and `/auth/*` need `Authorization: Bearer <token>`.
 | Exports | `/projects/:id/exports`, `/exports/:id` |
 | Sync | `GET /projects/:id/operations` |
 
-[`docs/api-spec.md`](docs/api-spec.md) has the request and response shapes.
+[`docs/api-spec.md`](docs/api-spec.md) explains the endpoints and the upload, export and
+sync flows. [`docs/openapi.yaml`](docs/openapi.yaml) is the full OpenAPI 3.1 spec, which you
+can open in Swagger Editor or import into Postman.
 
 ### Permissions
 

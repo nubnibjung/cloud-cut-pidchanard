@@ -1,0 +1,1354 @@
+openapi: 3.1.0
+info:
+  title: CloudCut (Snipline) API
+  version: 0.1.0
+  description: |
+    REST API for the Snipline collaborative video editor.
+
+    - All bodies are JSON (`Content-Type: application/json`) except `POST /upload` (multipart).
+    - Every route except `/health`, `/auth/register` and `/auth/login` needs
+      `Authorization: Bearer <access_token>`. Tokens last 30 minutes; call `POST /auth/refresh`
+      before they expire.
+    - Timeline routes need the `editor` role or above in the project's workspace.
+      An id that belongs to another project answers `404`, never `403`.
+    - Timeline changes are also broadcast over Pusher on channel `private-project-<projectId>`
+      (events `clip-added`, `clip-updated`, `clip-deleted`, `track-updated`, `effect-updated`,
+      `transition-updated`, `text-overlay-updated`).
+servers:
+  - url: http://localhost:8080
+    description: Local development
+  - url: https://cloudcut-backend.onrender.com
+    description: Render demo
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Health
+  - name: Auth
+  - name: Workspaces
+  - name: Projects
+  - name: Tracks
+  - name: Clips
+  - name: Effects
+  - name: Transitions
+  - name: Text overlays
+  - name: Assets
+  - name: Uploads
+  - name: Exports
+  - name: Sync
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness check
+      security: []
+      responses:
+        '200':
+          description: Server is up
+          content:
+            text/plain:
+              schema: { type: string, example: ok }
+
+  # ─── Auth ────────────────────────────────────────────────────────────────
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Create an account
+      description: Also creates a personal workspace ("<name>'s Workspace") owned by the new user.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Auth' }
+        '400':
+          description: Invalid email, password shorter than 8 characters, or the email is already registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                statusCode: 400
+                error: Validation
+                message: An account with this email already exists. Sign in instead.
+                requestId: req_unavailable
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Auth' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Swap a still-valid token for a fresh one
+      responses:
+        '200': { $ref: '#/components/responses/Auth' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: The signed-in user
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ─── Workspaces ──────────────────────────────────────────────────────────
+  /workspaces:
+    get:
+      tags: [Workspaces]
+      summary: The caller's workspaces
+      description: Pinned workspaces come first, newest pin first.
+      responses:
+        '200':
+          description: Workspaces
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/WorkspaceListItem' }
+    post:
+      tags: [Workspaces]
+      summary: Create a workspace
+      description: The caller becomes its owner. New workspaces always start on the `free` plan; a `plan` field in the body is ignored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateWorkspace' }
+      responses:
+        '200':
+          description: Created workspace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workspace' }
+        '400': { $ref: '#/components/responses/Validation' }
+  /workspaces/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Workspaces]
+      summary: Get a workspace
+      description: Any member.
+      responses:
+        '200':
+          description: Workspace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workspace' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Workspaces]
+      summary: Rename a workspace
+      description: Owner or admin. Name is 1–120 characters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateWorkspace' }
+      responses:
+        '200':
+          description: Renamed workspace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workspace' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Workspaces]
+      summary: Delete a workspace
+      description: Owner only. Soft-deletes the workspace and all its projects. Refused when it is the caller's only workspace.
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /workspaces/{id}/pin:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    put:
+      tags: [Workspaces]
+      summary: Pin for the caller
+      responses:
+        '200': { $ref: '#/components/responses/Pinned' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Workspaces]
+      summary: Unpin for the caller
+      responses:
+        '200': { $ref: '#/components/responses/Unpinned' }
+  /workspaces/{id}/members:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Workspaces]
+      summary: List members
+      description: Any member.
+      responses:
+        '200':
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/WorkspaceMember' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /workspaces/{id}/invite:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Workspaces]
+      summary: Invite someone by email
+      description: Owner or admin. Creates an invitation that expires in 7 days.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InviteMember' }
+      responses:
+        '200':
+          description: Invitation created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invited, email, token]
+                properties:
+                  invited: { type: boolean, const: true }
+                  email: { type: string, format: email }
+                  token: { type: string, description: Invitation token }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /workspaces/{id}/members/{userId}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - name: userId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Workspaces]
+      summary: Change a member's role
+      description: Owner or admin. The owner's role can never be changed (403).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateMemberRole' }
+      responses:
+        '200':
+          description: Role changed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { updated: { type: boolean, const: true } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      tags: [Workspaces]
+      summary: Remove a member
+      description: Owner or admin. The owner can't be removed (403).
+      responses:
+        '200':
+          description: Member removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { removed: { type: boolean, const: true } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ─── Projects ────────────────────────────────────────────────────────────
+  /projects:
+    get:
+      tags: [Projects]
+      summary: List projects in a workspace
+      description: |
+        Pinned projects always come first. Two paging modes:
+        - **Numbered:** pass `page` (1-based); the response includes `total`, `page` and `page_size`.
+        - **Cursor:** omit `page` and pass the previous `next_cursor` as `cursor`.
+      parameters:
+        - { name: workspaceId, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string }, description: '`next_cursor` from the previous page' }
+        - { name: q, in: query, schema: { type: string }, description: Case-insensitive name filter }
+      responses:
+        '200':
+          description: A page of projects
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectPage' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Projects]
+      summary: Create a project
+      description: Editor or above in the workspace.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateProject' }
+      responses:
+        '200':
+          description: Created project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /projects/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Projects]
+      summary: Open a project
+      description: 'Everything the editor needs: the project, its tracks, clips and clip effects.'
+      responses:
+        '200':
+          description: Timeline document
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelineDocument' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Projects]
+      summary: Update name, description or settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateProject' }
+      responses:
+        '200':
+          description: Updated project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Projects]
+      summary: Delete a project (soft delete)
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /projects/{id}/duplicate:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Projects]
+      summary: Duplicate a project
+      responses:
+        '200':
+          description: The new copy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /projects/{id}/pin:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    put:
+      tags: [Projects]
+      summary: Pin for the caller
+      responses:
+        '200': { $ref: '#/components/responses/Pinned' }
+    delete:
+      tags: [Projects]
+      summary: Unpin for the caller
+      responses:
+        '200': { $ref: '#/components/responses/Unpinned' }
+
+  # ─── Tracks ──────────────────────────────────────────────────────────────
+  /projects/{id}/tracks:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Tracks]
+      summary: Add a track
+      description: Without `order_index` the track goes below the last one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTrack' }
+      responses:
+        '200':
+          description: Created track
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Track' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /projects/{id}/tracks/{trackId}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { name: trackId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Tracks]
+      summary: Update a track
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateTrack' }
+      responses:
+        '200':
+          description: Updated track
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Track' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Tracks]
+      summary: Delete a track and its clips
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+
+  # ─── Clips ───────────────────────────────────────────────────────────────
+  /projects/{id}/clips:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Clips]
+      summary: Add a clip
+      description: '`track_id` and `asset_id` must belong to this project (404 otherwise). `out_point_ms` must be greater than `in_point_ms`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateClip' }
+      responses:
+        '200':
+          description: Created clip
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Clip' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /projects/{id}/clips/batch:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Clips]
+      summary: Move several clips atomically
+      description: All operations succeed or none do.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: '#/components/schemas/BatchClipOp' }
+      responses:
+        '200':
+          description: Number of operations applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { updated: { type: integer } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /projects/{id}/clips/{clipId}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { $ref: '#/components/parameters/ClipId' }
+    patch:
+      tags: [Clips]
+      summary: Move, trim, rename or transform a clip
+      description: Every update increments `version`. A new `track_id` must be in this project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateClip' }
+      responses:
+        '200':
+          description: Updated clip
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Clip' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Clips]
+      summary: Delete a clip (soft delete)
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+  /projects/{id}/clips/{clipId}/split:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { $ref: '#/components/parameters/ClipId' }
+    post:
+      tags: [Clips]
+      summary: Split a clip at a timeline time
+      description: '`at_time_ms` must be strictly inside the clip. Returns `[left, right]`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SplitClip' }
+      responses:
+        '200':
+          description: The two halves
+          content:
+            application/json:
+              schema:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items: { $ref: '#/components/schemas/Clip' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ─── Effects ─────────────────────────────────────────────────────────────
+  /projects/{id}/clips/{clipId}/effects:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { $ref: '#/components/parameters/ClipId' }
+    post:
+      tags: [Effects]
+      summary: Add an effect to the end of the clip's stack
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEffect' }
+      responses:
+        '200':
+          description: Created effect
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClipEffect' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /projects/{id}/clips/{clipId}/effects/reorder:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { $ref: '#/components/parameters/ClipId' }
+    patch:
+      tags: [Effects]
+      summary: Reorder effects
+      description: Each effect's position becomes its index in `effect_ids`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [effect_ids]
+              properties:
+                effect_ids:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Reordered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { reordered: { type: boolean, const: true } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /projects/{id}/clips/{clipId}/effects/{effectId}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { $ref: '#/components/parameters/ClipId' }
+      - { name: effectId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Effects]
+      summary: Update an effect
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                params: { type: object, additionalProperties: true }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Updated effect
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClipEffect' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Effects]
+      summary: Remove an effect
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ─── Transitions ─────────────────────────────────────────────────────────
+  /projects/{id}/transitions:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Transitions]
+      summary: Add a transition between two clips
+      description: Both clips must be in this project (404 otherwise).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTransition' }
+      responses:
+        '200':
+          description: Created transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Transition' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /projects/{id}/transitions/{transitionId}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { name: transitionId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Transitions]
+      summary: Update a transition
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateTransition' }
+      responses:
+        '200':
+          description: Updated transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Transition' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Transitions]
+      summary: Remove a transition
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+
+  # ─── Text overlays ───────────────────────────────────────────────────────
+  /projects/{id}/text-overlays:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Text overlays]
+      summary: Add a text overlay
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTextOverlay' }
+      responses:
+        '200':
+          description: Created overlay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TextOverlay' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /projects/{id}/text-overlays/{overlayId}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+      - { name: overlayId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Text overlays]
+      summary: Update a text overlay
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateTextOverlay' }
+      responses:
+        '200':
+          description: Updated overlay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TextOverlay' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Text overlays]
+      summary: Remove a text overlay
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+
+  # ─── Assets & uploads ────────────────────────────────────────────────────
+  /assets/presigned-url:
+    post:
+      tags: [Assets]
+      summary: 'Step 1 of an upload: where to send the file'
+      description: |
+        With R2 configured (`direct: true`), `PUT` the file to `upload_url`, then confirm with `public_url`.
+        Without R2 (`direct: false`), `POST` the file to `/upload` and confirm with the URL it returns.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PresignedUrlRequest' }
+      responses:
+        '200':
+          description: Upload target
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PresignedUrlResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /upload:
+    post:
+      tags: [Uploads]
+      summary: Upload a file to the server's disk (fallback when R2 is not configured)
+      description: Streams the first file in the multipart body to disk. Limit 4 GB.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '200':
+          description: Stored file
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, key, size]
+                properties:
+                  url: { type: string, format: uri, example: 'http://localhost:8080/uploads/3f1c….mp4' }
+                  key: { type: string }
+                  size: { type: integer, description: Bytes written }
+        '400': { $ref: '#/components/responses/Validation' }
+  /assets/confirm-upload:
+    post:
+      tags: [Assets]
+      summary: 'Step 2 of an upload: record the asset'
+      description: |
+        `original_url` must point to this server's own storage (uploads dir or R2 bucket).
+        With `duration_ms` the asset is `ready` at once; without it the asset is `processing`
+        until the worker reads its metadata with ffprobe.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfirmUpload' }
+      responses:
+        '200':
+          description: Asset recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, status]
+                properties:
+                  asset_id: { type: string, format: uuid }
+                  status: { type: string, enum: [ready, processing] }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /assets:
+    get:
+      tags: [Assets]
+      summary: List a project's assets
+      parameters:
+        - { name: projectId, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Assets
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Asset' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /assets/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Assets]
+      summary: Get an asset
+      responses:
+        '200':
+          description: Asset
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Assets]
+      summary: Delete an asset
+      description: Editor or above.
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ─── Exports ─────────────────────────────────────────────────────────────
+  /projects/{id}/exports:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Exports]
+      summary: List a project's exports
+      responses:
+        '200':
+          description: Exports
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ExportJob' }
+    post:
+      tags: [Exports]
+      summary: Start an export
+      description: |
+        Queues a render of `timeline_clips` (the clips as the editor shows them now).
+        Retrying with the same `idempotency_key` returns the same export instead of rendering twice.
+        Poll `GET /exports/{id}` until `status` is `completed`, then download `output_url`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateExport' }
+      responses:
+        '200':
+          description: The export job (usually `queued`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJob' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /exports/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Exports]
+      summary: Poll an export
+      responses:
+        '200':
+          description: Export job
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJob' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Exports]
+      summary: Cancel an export
+      description: Only a `queued` or `processing` export can be cancelled (400 otherwise).
+      responses:
+        '200':
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { cancelled: { type: boolean, const: true } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ─── Sync ────────────────────────────────────────────────────────────────
+  /projects/{id}/operations:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Sync]
+      summary: Operations after a sequence number
+      description: Used by a reconnecting client to fetch the edits it missed while offline.
+      parameters:
+        - { name: afterSeq, in: query, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: Operations in `server_seq` order
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Operation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ClipId:
+      name: clipId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    Auth:
+      description: Signed in
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/AuthResponse' }
+    Deleted:
+      description: Deleted
+      content:
+        application/json:
+          schema:
+            type: object
+            properties: { deleted: { type: boolean, const: true } }
+    Pinned:
+      description: Pinned
+      content:
+        application/json:
+          schema:
+            type: object
+            properties: { pinned: { type: boolean, const: true } }
+    Unpinned:
+      description: Unpinned
+      content:
+        application/json:
+          schema:
+            type: object
+            properties: { pinned: { type: boolean, const: false } }
+    Validation:
+      description: Invalid input
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Missing, invalid or expired token, or wrong email/password
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Signed in but not allowed (not a member, or role too low)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            statusCode: 403
+            error: Forbidden
+            message: You do not have editor access to this project
+            requestId: req_unavailable
+    NotFound:
+      description: Not found, or it belongs to another project
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      required: [statusCode, error, message, requestId]
+      properties:
+        statusCode: { type: integer, example: 404 }
+        error: { type: string, enum: [Unauthorized, Forbidden, NotFound, Validation, Internal] }
+        message: { type: string, description: 'Human-readable. For 500s it is always generic.' }
+        requestId: { type: string }
+
+    # Auth
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8 }
+        name: { type: string, minLength: 1, description: Defaults to the email }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8 }
+    AuthResponse:
+      type: object
+      required: [access_token, user]
+      properties:
+        access_token: { type: string, description: JWT valid for 30 minutes }
+        user: { $ref: '#/components/schemas/PublicUser' }
+    PublicUser:
+      type: object
+      required: [id, email, name]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        avatar_url: { type: [string, 'null'] }
+
+    # Workspaces
+    Role:
+      type: string
+      enum: [owner, admin, editor, viewer]
+    Workspace:
+      type: object
+      required: [id, name, slug, plan, owner_id]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        plan: { type: string, example: free }
+        owner_id: { type: string, format: uuid }
+    WorkspaceListItem:
+      allOf:
+        - { $ref: '#/components/schemas/Workspace' }
+        - type: object
+          required: [pinned]
+          properties:
+            pinned: { type: boolean }
+    WorkspaceMember:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        role: { $ref: '#/components/schemas/Role' }
+        email: { type: string, format: email }
+        name: { type: string }
+    CreateWorkspace:
+      type: object
+      required: [name, slug]
+      properties:
+        name: { type: string, minLength: 1 }
+        slug: { type: string, minLength: 1 }
+    UpdateWorkspace:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+    InviteMember:
+      type: object
+      required: [email, role]
+      properties:
+        email: { type: string, format: email }
+        role: { type: string, enum: [admin, editor, viewer] }
+    UpdateMemberRole:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, enum: [admin, editor, viewer] }
+
+    # Projects
+    Project:
+      type: object
+      required: [id, workspace_id, name, settings, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        settings:
+          type: object
+          additionalProperties: true
+          example: { resolution: 1080p, fps: 30, aspect_ratio: '16:9' }
+        updated_at: { type: string, format: date-time }
+    ProjectListItem:
+      allOf:
+        - { $ref: '#/components/schemas/Project' }
+        - type: object
+          required: [pinned]
+          properties:
+            pinned: { type: boolean }
+    ProjectPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ProjectListItem' }
+        next_cursor: { type: [string, 'null'], description: Cursor mode only }
+        total: { type: integer, description: Numbered mode only. Unpinned projects matching the filter }
+        page: { type: integer, description: Numbered mode only }
+        page_size: { type: integer, description: Numbered mode only }
+    CreateProject:
+      type: object
+      required: [workspace_id, name]
+      properties:
+        workspace_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+    UpdateProject:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        settings: { type: object, additionalProperties: true }
+    TimelineDocument:
+      type: object
+      required: [project, tracks, clips, effects]
+      properties:
+        project: { $ref: '#/components/schemas/Project' }
+        tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+        clips: { type: array, items: { $ref: '#/components/schemas/Clip' } }
+        effects: { type: array, items: { $ref: '#/components/schemas/ClipEffect' } }
+
+    # Timeline
+    Track:
+      type: object
+      required: [id, project_id, type, label, order_index, is_locked, is_muted, color]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        type: { type: string, enum: [video, audio] }
+        label: { type: string, example: V1 }
+        order_index: { type: integer }
+        is_locked: { type: boolean }
+        is_muted: { type: boolean }
+        color: { type: string, example: '#2563eb' }
+    CreateTrack:
+      type: object
+      required: [type, label]
+      properties:
+        type: { type: string, enum: [video, audio] }
+        label: { type: string }
+        order_index: { type: integer }
+        color: { type: string }
+    UpdateTrack:
+      type: object
+      properties:
+        label: { type: string }
+        order_index: { type: integer }
+        is_locked: { type: boolean }
+        is_muted: { type: boolean }
+        color: { type: string }
+    Transform:
+      type: object
+      description: Placement of a clip on the frame
+      properties:
+        x: { type: number, description: Offset from centre in pixels }
+        y: { type: number }
+        scale: { type: number, example: 1 }
+        rotation: { type: number, description: Degrees }
+        opacity: { type: number, minimum: 0, maximum: 1 }
+      additionalProperties: true
+    Clip:
+      type: object
+      required: [id, project_id, track_id, asset_id, name, track_position_ms, in_point_ms, out_point_ms, duration_ms, transform, version]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        track_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        name: { type: string }
+        track_position_ms: { type: integer, description: Start time on the timeline }
+        in_point_ms: { type: integer, description: Start time inside the source media }
+        out_point_ms: { type: integer, description: End time inside the source media }
+        duration_ms: { type: integer, description: out_point_ms − in_point_ms }
+        transform: { $ref: '#/components/schemas/Transform' }
+        version: { type: integer, description: Incremented on every update }
+    CreateClip:
+      type: object
+      required: [track_id, asset_id, name, track_position_ms, in_point_ms, out_point_ms]
+      properties:
+        track_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        name: { type: string }
+        track_position_ms: { type: integer }
+        in_point_ms: { type: integer }
+        out_point_ms: { type: integer }
+        client_seq: { type: integer, format: int64, description: "Client's own sequence number, echoed in the operation log" }
+    UpdateClip:
+      type: object
+      properties:
+        track_id: { type: string, format: uuid }
+        name: { type: string }
+        track_position_ms: { type: integer }
+        in_point_ms: { type: integer }
+        out_point_ms: { type: integer }
+        transform: { $ref: '#/components/schemas/Transform' }
+        client_seq: { type: integer, format: int64 }
+    SplitClip:
+      type: object
+      required: [at_time_ms]
+      properties:
+        at_time_ms: { type: integer, description: Timeline time strictly inside the clip }
+        client_seq: { type: integer, format: int64 }
+    BatchClipOp:
+      type: object
+      required: [clip_id]
+      properties:
+        clip_id: { type: string, format: uuid }
+        track_position_ms: { type: integer }
+        track_id: { type: string, format: uuid }
+    ClipEffect:
+      type: object
+      required: [id, clip_id, type, order_index, params, enabled]
+      properties:
+        id: { type: string, format: uuid }
+        clip_id: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/EffectType' }
+        order_index: { type: integer }
+        params: { type: object, additionalProperties: true, example: { value: 0.1 } }
+        enabled: { type: boolean }
+    EffectType:
+      type: string
+      enum: [brightness, contrast, saturation, blur]
+    CreateEffect:
+      type: object
+      required: [type]
+      properties:
+        type: { $ref: '#/components/schemas/EffectType' }
+        params: { type: object, additionalProperties: true, description: 'Defaults to { "value": 0 }' }
+        enabled: { type: boolean, default: true }
+    TransitionType:
+      type: string
+      enum: [dissolve, wipe_left, wipe_right, fade]
+    Transition:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        from_clip_id: { type: string, format: uuid }
+        to_clip_id: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/TransitionType' }
+        duration_ms: { type: integer }
+        params: { type: object, additionalProperties: true }
+    CreateTransition:
+      type: object
+      required: [from_clip_id, to_clip_id, type, duration_ms]
+      properties:
+        from_clip_id: { type: string, format: uuid }
+        to_clip_id: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/TransitionType' }
+        duration_ms: { type: integer }
+        params: { type: object, additionalProperties: true }
+    UpdateTransition:
+      type: object
+      properties:
+        type: { $ref: '#/components/schemas/TransitionType' }
+        duration_ms: { type: integer }
+        params: { type: object, additionalProperties: true }
+    TextOverlay:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        track_position_ms: { type: integer }
+        duration_ms: { type: integer }
+        content: { type: string }
+        font_family: { type: string }
+        font_size: { type: integer }
+        font_color: { type: string }
+        position: { type: object, additionalProperties: true }
+        alignment: { type: string }
+        animation: { type: string, example: fade_in }
+    CreateTextOverlay:
+      type: object
+      required: [track_position_ms, duration_ms, content]
+      properties:
+        track_position_ms: { type: integer }
+        duration_ms: { type: integer }
+        content: { type: string }
+        font_family: { type: string }
+        font_size: { type: integer }
+        font_color: { type: string }
+        position: { type: object, additionalProperties: true }
+        alignment: { type: string }
+        animation: { type: string }
+    UpdateTextOverlay:
+      type: object
+      properties:
+        track_position_ms: { type: integer }
+        duration_ms: { type: integer }
+        content: { type: string }
+        font_family: { type: string }
+        font_size: { type: integer }
+        font_color: { type: string }
+        position: { type: object, additionalProperties: true }
+        alignment: { type: string }
+        animation: { type: string }
+
+    # Assets
+    Asset:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        uploaded_by: { type: string, format: uuid }
+        type: { type: string, enum: [video, audio, image] }
+        original_url: { type: string, format: uri }
+        status: { type: string, example: ready }
+        metadata:
+          type: object
+          additionalProperties: true
+          example: { duration_ms: 12000, original_name: intro.mp4 }
+    PresignedUrlRequest:
+      type: object
+      required: [project_id, filename, content_type]
+      properties:
+        project_id: { type: string, format: uuid }
+        filename: { type: string, example: intro.mp4 }
+        content_type: { type: string, example: video/mp4 }
+    PresignedUrlResponse:
+      type: object
+      required: [upload_url, asset_key, expires_in, direct]
+      properties:
+        upload_url: { type: string, description: Signed PUT URL (empty when `direct` is false) }
+        asset_key: { type: string, example: 'uploads/<projectId>/<uuid>.mp4' }
+        expires_in: { type: integer, description: 'Seconds (3600 with R2, 0 without)' }
+        direct: { type: boolean, description: 'true: PUT to upload_url. false: POST to /upload' }
+        public_url: { type: [string, 'null'], description: URL to pass to confirm-upload when `direct` is true }
+    ConfirmUpload:
+      type: object
+      required: [project_id, asset_type, original_url, idempotency_key]
+      properties:
+        project_id: { type: string, format: uuid }
+        asset_type: { type: string, enum: [video, audio, image] }
+        original_url: { type: string, format: uri, description: Must be in this server's own storage }
+        idempotency_key: { type: string }
+        duration_ms: { type: integer, description: Duration probed by the client; skips the metadata job }
+        original_name: { type: string, description: File name on the user's computer }
+
+    # Exports
+    ExportJob:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        requested_by: { type: string, format: uuid }
+        format: { type: string, enum: [mp4, webm] }
+        resolution: { type: string, enum: [720p, 1080p, 4k] }
+        quality: { type: string, enum: [draft, standard, high] }
+        status: { type: string, example: processing, description: 'queued → processing → completed / failed / cancelled' }
+        progress_percent: { type: integer, minimum: 0, maximum: 100 }
+        output_url: { type: [string, 'null'] }
+        error_message: { type: [string, 'null'] }
+        started_at: { type: [string, 'null'], format: date-time }
+        completed_at: { type: [string, 'null'], format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    CreateExport:
+      type: object
+      required: [format, resolution, quality, idempotency_key, timeline_clips]
+      properties:
+        format: { type: string, enum: [mp4, webm] }
+        resolution: { type: string, enum: [720p, 1080p, 4k] }
+        quality: { type: string, enum: [draft, standard, high] }
+        idempotency_key: { type: string }
+        timeline_clips:
+          type: array
+          minItems: 1
+          description: The clips to render, as the editor shows them now
+          items:
+            type: object
+            required: [track_id, asset_id, track_position_ms, in_point_ms, out_point_ms]
+            properties:
+              track_id: { type: string, format: uuid }
+              asset_id: { type: string, format: uuid }
+              track_position_ms: { type: integer }
+              in_point_ms: { type: integer }
+              out_point_ms: { type: integer }
+              transform: { $ref: '#/components/schemas/Transform' }
+
+    # Sync
+    Operation:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        operation_type: { type: string, example: clip.move, description: 'clip.add, clip.move, clip.delete, clip.split, clip.batch, effect.add, effect.update, effect.delete, transition.add, …' }
+        payload: { type: object, additionalProperties: true }
+        server_seq: { type: integer, format: int64 }
