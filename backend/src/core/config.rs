@@ -10,6 +10,11 @@ pub struct Config {
     pub ffprobe_path: String,
     /// Cloudflare R2 for uploads and exports; None stores them on local disk.
     pub r2: Option<crate::infra::storage::r2::R2>,
+    /// Where the export service listens (export service only).
+    pub export_addr: String,
+    /// Set on the core API to hand exports to the separate export service at this
+    /// base URL. None: the core API serves and renders exports itself.
+    pub export_service_url: Option<String>,
 }
 
 impl Config {
@@ -22,6 +27,11 @@ impl Config {
             ffmpeg_path: std::env::var("FFMPEG_PATH").unwrap_or_else(|_| discover_ffmpeg_tool("ffmpeg.exe", "ffmpeg")),
             ffprobe_path: std::env::var("FFPROBE_PATH").unwrap_or_else(|_| discover_ffmpeg_tool("ffprobe.exe", "ffprobe")),
             r2: crate::infra::storage::r2::R2::from_env(),
+            export_addr: std::env::var("EXPORT_ADDR").unwrap_or_else(|_| "127.0.0.1:8081".to_string()),
+            export_service_url: std::env::var("EXPORT_SERVICE_URL")
+                .ok()
+                .map(|url| url.trim().trim_end_matches('/').to_string())
+                .filter(|url| !url.is_empty()),
         }
     }
 }

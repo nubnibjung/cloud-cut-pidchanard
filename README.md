@@ -110,8 +110,18 @@ npm run dev
 Migrations seed a demo account you can sign in with: `alice@cloudcut.test` /
 `password123` (or `bob@cloudcut.test`).
 
-You don't need `sqlx-cli` or a separate worker process. To run the whole stack in Docker,
-use `docker compose up --build`.
+You don't need `sqlx-cli`. On its own, the backend also renders exports.
+
+To run exports in their own **export service**, start it next to the backend and point
+the backend at it. The frontend still uses only the backend URL.
+
+```bash
+cargo run -p export-service                                  # http://127.0.0.1:8081
+EXPORT_SERVICE_URL=http://127.0.0.1:8081 cargo run -p backend
+```
+
+To run the whole stack in Docker, use `docker compose up --build`. It starts the backend
+and the export service as separate containers.
 
 ### Tests
 
@@ -134,6 +144,8 @@ development without any `.env` file.
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_URL` | unset | Use Cloudflare R2. R2 is only used when all five are set |
 | `PUSHER_APP_ID`, `PUSHER_KEY`, `PUSHER_SECRET`, `PUSHER_CLUSTER` | unset | Realtime events |
 | `EXPORT_HEIGHT` | `1080` | Export height in pixels. Use `720` on a 512 MB server |
+| `EXPORT_SERVICE_URL` | unset | Backend only. Forwards export requests to the export service at this URL. Unset means the backend renders exports itself |
+| `EXPORT_ADDR` | `127.0.0.1:8081` | Export service only. The address it listens on |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | auto-detected | ffmpeg binaries |
 | `VITE_API_BASE` | `http://localhost:8080` | Backend URL used by the frontend |
 | `VITE_PUSHER_KEY`, `VITE_PUSHER_CLUSTER` | unset | Pusher on the frontend |
@@ -141,10 +153,11 @@ development without any `.env` file.
 ## Project Layout
 
 ```text
-backend/     Rust API, plus the job worker that runs inside it
-frontend/    React editor
-worker/      older standalone worker crate (the backend no longer needs it)
-docs/        architecture, database design, API spec
+backend/          core API (Rust), plus the job worker that runs inside it
+export-service/   optional separate service for video exports (export API + ffmpeg render)
+frontend/         React editor
+worker/           older standalone worker crate (nothing uses it any more)
+docs/             architecture, database design, API spec
 ```
 
 The backend is a layered modular monolith:
@@ -174,11 +187,15 @@ endpoint.
 ### Request flow
 
 ```text
-React editor ──HTTP──> Axum API ──> PostgreSQL
-     ▲                   │  │
-     │                   │  └──> processing_jobs ──> worker ──> ffmpeg ──> R2 / uploads/
+React editor ──HTTP──> core API ──> PostgreSQL <────────────────────┐
+     ▲                   │  │                                       │
+     │                   │  └── /exports ──> export service ──> processing_jobs ──> render worker ──> ffmpeg ──> R2 / uploads/
      └──── Pusher <──────┘
 ```
+
+The core API handles everything except exports, which it forwards to the export
+service. Both share one database. Without an export service, the core API does both
+jobs itself.
 
 ## API Overview
 

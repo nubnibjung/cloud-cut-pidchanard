@@ -32,6 +32,11 @@ services:
         value: "720"
       - key: RUST_LOG
         value: backend=info,tower_http=info
+      # Exports: with EXPORT_SERVICE_URL unset, this service also renders exports
+      # (the free plan allows one instance). To run exports separately, deploy the
+      # same image as a second service with dockerCommand `export-service`,
+      # EXPORT_ADDR=0.0.0.0:10000 and the same DATABASE_URL, JWT_SECRET and R2_*
+      # values, then set EXPORT_SERVICE_URL here to its URL.
 
   - type: web
     name: cloudcut-frontend

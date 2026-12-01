@@ -3,12 +3,11 @@ FROM rust:1.88-bookworm AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
-COPY backend/Cargo.toml backend/Cargo.toml
-COPY worker/Cargo.toml worker/Cargo.toml
 COPY backend backend
+COPY export-service export-service
 COPY worker worker
 
-RUN cargo build --release --locked -p backend -p worker
+RUN cargo build --release --locked -p backend -p export-service
 
 FROM debian:bookworm-slim
 
@@ -18,11 +17,12 @@ RUN apt-get update \
 
 WORKDIR /app
 
+# One image, two services: `backend` (core API, default) and `export-service`
 COPY --from=builder /app/target/release/backend /usr/local/bin/backend
-COPY --from=builder /app/target/release/worker /usr/local/bin/worker
+COPY --from=builder /app/target/release/export-service /usr/local/bin/export-service
 
 RUN mkdir -p uploads tmp
 
-EXPOSE 8080
+EXPOSE 8080 8081
 
 CMD ["backend"]

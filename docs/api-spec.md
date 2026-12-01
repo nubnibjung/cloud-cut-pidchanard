@@ -53,6 +53,7 @@ Every error has the same body:
 | 403 | `Forbidden` | Not a member, or the role is too low |
 | 404 | `NotFound` | Doesn't exist, or belongs to another project |
 | 500 | `Internal` | Server failure. The message is always generic |
+| 502 | `BadGateway` | Export routes only: the core API couldn't reach the separate export service |
 
 If the request body isn't valid JSON, or doesn't fit the expected shape, Axum rejects it
 before the handler runs. Those errors come back as plain text, not the JSON body above.

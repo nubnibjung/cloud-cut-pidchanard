@@ -14,6 +14,9 @@ info:
     - Timeline changes are also broadcast over Pusher on channel `private-project-<projectId>`
       (events `clip-added`, `clip-updated`, `clip-deleted`, `track-updated`, `effect-updated`,
       `transition-updated`, `text-overlay-updated`).
+    - Export routes may be served by a separate export service behind the core API.
+      Clients still call the core API; if it can't reach the export service it answers
+      `502` with `error: BadGateway`.
 servers:
   - url: http://localhost:8080
     description: Local development

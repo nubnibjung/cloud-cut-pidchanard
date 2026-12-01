@@ -6,8 +6,8 @@ The API is a modular monolith: one folder per feature, and the same layers insid
 
 ```text
 src/
-├── main.rs            bootstrap: config → pool → router + worker
-├── app/               composition root: AppState, build_router (mounts every module's routes)
+├── main.rs            core API bootstrap: config → pool → router + worker
+├── app/               composition root: AppState, build_router (core API), build_export_router (export service)
 ├── core/              config, AppError / AppResult
 ├── infra/             adapters: db (pool + migrations), storage (R2 / local disk), realtime (Pusher)
 ├── shared/            used by several modules: authz (roles), operation_log, job_queue
@@ -17,7 +17,7 @@ src/
 │   ├── projects/
 │   ├── timeline/      service/ and repository/ split per resource: clips, tracks, effects, transitions, text_overlays
 │   ├── assets/
-│   ├── exports/
+│   ├── exports/       + proxy (core API forwarding to the export service)
 │   ├── uploads/       local-disk upload fallback
 │   └── collaboration/ operation-log catch-up
 └── worker/            job runner: queue, jobs/{extract_metadata, render_export}, media, ffmpeg
@@ -36,6 +36,34 @@ Inside a module, a request flows one way:
 Dependencies point down only: `app → modules → shared → infra → core`. A module may read another module's `model` or `repository` (projects reads workspace membership), never its handlers.
 
 To add an endpoint: put the SQL in the repository, the rules in the service, a thin handler, and one line in `routes.rs`.
+
+## Services: core API and export service
+
+Exports can run as a separate process, `export-service` (crate at the repo root):
+
+```text
+frontend ──► core API  (backend, :8080) ──── /projects/:id/exports, /exports/:id ───► export service (:8081)
+             all other routes                 forwarded by modules/exports/proxy.rs     export routes + render worker
+             worker: extract_metadata                                                    worker: render_export
+                        └──────────────── one PostgreSQL database, one JWT_SECRET ─────────────┘
+```
+
+- **Single URL:** the frontend only knows the core API. With `EXPORT_SERVICE_URL` set, the
+  core API mounts `exports::proxy::routes()`. These forward the method, path, query,
+  `Authorization` header and body, and pass the response back unchanged. If the export
+  service can't be reached, the client gets `502` in the usual error shape.
+- **Checks:** the export service mounts the same `exports::routes()`, so it verifies the
+  token and permissions itself.
+- **Shared code:** `export-service` depends on the `backend` library, so the export rules,
+  repository and render worker exist once.
+- **Job split:** each process runs `worker::run` with the job kinds it owns (`CORE_JOBS` /
+  `EXPORT_JOBS`). Its crash recovery only touches those kinds, so restarting the core API
+  never fails an export that is mid-render.
+- **Without `EXPORT_SERVICE_URL`:** the core API serves exports and runs every job kind
+  (`ALL_JOBS`), as before. This is how the single free Render instance runs.
+- **Storage:** with R2 configured, both services read and write the same bucket. Without
+  R2, they must share the `uploads/` folder: the same working directory locally, or the
+  same volume in Docker.
 
 ## Technology Choices
 

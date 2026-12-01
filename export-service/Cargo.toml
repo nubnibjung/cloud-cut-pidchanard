@@ -1,0 +1,15 @@
+[package]
+name = "export-service"
+edition.workspace = true
+version.workspace = true
+
+# Separate process for video exports: the export API plus the ffmpeg render worker.
+# It reuses the backend library (config, database, auth, storage, the exports module
+# and the worker) so both services share one implementation of the export rules.
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+backend = { path = "../backend" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

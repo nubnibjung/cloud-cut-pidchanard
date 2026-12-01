@@ -17,7 +17,14 @@ use tower_http::{
 use super::AppState;
 use crate::{core::config::Config, infra::storage::LOCAL_UPLOAD_DIR, modules};
 
+/// The core API: every module. Export paths are forwarded to the export service when
+/// `EXPORT_SERVICE_URL` is set, and served here otherwise.
 pub fn build_router(config: Config, pool: PgPool) -> Router {
+    let exports = if config.export_service_url.is_some() {
+        modules::exports::proxy::routes()
+    } else {
+        modules::exports::routes()
+    };
     let state = AppState { config, pool };
 
     // Ensure uploads dir exists so ServeDir doesn't panic
@@ -29,12 +36,12 @@ pub fn build_router(config: Config, pool: PgPool) -> Router {
         .merge(modules::workspaces::routes())
         .merge(modules::projects::routes())
         .merge(modules::timeline::routes())
-        .merge(modules::exports::routes())
+        .merge(exports)
         .merge(modules::uploads::routes())
         .merge(modules::assets::routes())
         .merge(modules::collaboration::routes());
 
-    api
+    let app = api
         // gzip/brotli for the JSON API. Applied before /uploads is mounted so media
         // files (already compressed, and served with Range requests) are left alone.
         .layer(CompressionLayer::new())
@@ -54,9 +61,25 @@ pub fn build_router(config: Config, pool: PgPool) -> Router {
                 },
             ),
         )
+        .with_state(state);
 
-        .with_state(state)
-        .layer(PropagateRequestIdLayer::x_request_id())
+    with_common_layers(app)
+}
+
+/// The export service: only the export routes. The frontend never calls it directly;
+/// the core API forwards export requests here.
+pub fn build_export_router(config: Config, pool: PgPool) -> Router {
+    let state = AppState { config, pool };
+    let app = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .merge(modules::exports::routes())
+        .with_state(state);
+    with_common_layers(app)
+}
+
+/// Request ids, tracing and CORS, shared by both services.
+fn with_common_layers(app: Router) -> Router {
+    app.layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(TraceLayer::new_for_http())
         // Let browsers cache the CORS preflight instead of repeating it before each request

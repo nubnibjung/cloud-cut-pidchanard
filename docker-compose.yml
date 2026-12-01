@@ -35,6 +35,8 @@ services:
       JWT_SECRET: dev-secret-change-me
       RUST_LOG: backend=info,tower_http=info
       STORAGE_PUBLIC_BASE_URL: http://localhost:8080/uploads
+      # Export requests are forwarded to the export service below
+      EXPORT_SERVICE_URL: http://export-service:8081
     ports:
       - "8080:8080"
     volumes:
@@ -50,22 +52,31 @@ services:
       timeout: 5s
       retries: 10
 
-  worker:
+  # Export API + ffmpeg render worker. Not published to the host: only the
+  # backend calls it. Shares the uploads volume so local files resolve the same way.
+  export-service:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["worker"]
+    command: ["export-service"]
     environment:
+      EXPORT_ADDR: 0.0.0.0:8081
       DATABASE_URL: postgres://cloudcut:cloudcut@postgres:5432/cloudcut
-      PUBLIC_BASE_URL: http://localhost:8080
-      RUST_LOG: worker=info
-      WORKER_OUTPUT_DIR: /app/uploads/exports
-      WORKER_POLL_MS: 1000
+      FFMPEG_PATH: ffmpeg
+      FFPROBE_PATH: ffprobe
+      JWT_SECRET: dev-secret-change-me
+      RUST_LOG: export_service=info,backend=info,tower_http=info
+      STORAGE_PUBLIC_BASE_URL: http://localhost:8080/uploads
     volumes:
       - uploads_data:/app/uploads
     depends_on:
-      backend:
+      postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   frontend:
     build:

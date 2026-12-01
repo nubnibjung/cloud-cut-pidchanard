@@ -2,19 +2,26 @@
 use sqlx::PgPool;
 use tracing::info;
 
-pub(crate) async fn reset_stuck_jobs(pool: &PgPool) {
+/// Recovers work a crash left half-done. Only touches the job kinds this worker runs,
+/// so restarting the core API never fails an export the export service is rendering.
+pub(crate) async fn reset_stuck_jobs(pool: &PgPool, kinds: &[&str]) {
     // processing_jobs: reset to queued so they're retried
     match sqlx::query(
         "UPDATE processing_jobs
          SET status = 'queued', next_run_at = now(), updated_at = now()
-         WHERE status = 'processing' AND attempts < max_attempts",
+         WHERE status = 'processing' AND attempts < max_attempts AND kind = ANY($1)",
     )
+    .bind(kinds)
     .execute(pool)
     .await
     {
         Ok(r) if r.rows_affected() > 0 =>
             info!("Reset {} stuck processing job(s) to queued", r.rows_affected()),
         _ => {}
+    }
+
+    if !kinds.contains(&"render_export") {
+        return;
     }
 
     // export_jobs: mark as failed so the frontend can show an error and let the user retry

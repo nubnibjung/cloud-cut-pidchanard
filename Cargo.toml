@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["backend", "worker"]
+members = ["backend", "export-service", "worker"]
 
 [workspace.package]
 edition = "2021"
